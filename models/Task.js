@@ -48,6 +48,26 @@ const taskSchema = new mongoose.Schema(
       default: null
     },
 
+    sharedWith: [
+      {
+        userId: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "User",
+          required: true,
+        },
+        permission: {
+          type: String,
+          enum: ["view", "edit"],
+          default: "view",
+        },
+      },
+    ],
+
+    reminderSentAt: {
+      type: Date,
+      default: null,
+    },
+
     createdBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",

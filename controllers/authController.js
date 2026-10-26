@@ -7,7 +7,6 @@ const User = require("../models/User");
 
 exports.registerUser = async (req, res) => {
     try {
-        console.log(req.body);
         const {name, email, password} = req.body;
 
 
@@ -73,8 +72,6 @@ exports.loginUser = async (req, res) => {
             });
         }
 
-      console.log("JWT_SECRET =", process.env.JWT_SECRET);
-       
       const token = jwt.sign(
             {
                 id: user._id,

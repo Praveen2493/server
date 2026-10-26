@@ -1,36 +1,35 @@
+const Comment = require("../models/commentModel");
 const Notification = require("../models/Notification");
 const Task = require("../models/Task");
-const User = require("../models/User"); // Added User import for email lookup
-const sendEmail = require("../utils/sendEmail");
+const User = require("../models/User");
+const { canEditTask, canViewTask, getTaskAccessFilter } = require("../utils/taskAccess");
+const notifyTaskUsers = require("../utils/taskNotifications");
 
-const canManageTask = (task, user) => {
-  const userId = String(user.id);
-  return user.role === "admin" ||
-    String(task.createdBy) === userId ||
-    String(task.assignedTo) === userId;
-};
+const populateTaskUsers = (query) => query
+  .populate("assignedTo", "name email")
+  .populate("createdBy", "name email")
+  .populate("sharedWith.userId", "name email");
+
+const taskFields = ["title", "description", "category", "priority", "status", "deadline"];
 
 exports.createTask = async (req, res) => {
-    try {
-        // Extract file path if image is uploaded
-        const imageUrl = req.file ? `/uploads/${req.file.filename}` : req.body.imageUrl || "";
+  try {
+    const taskData = {};
+    taskFields.forEach((field) => {
+      if (Object.prototype.hasOwnProperty.call(req.body, field)) {
+        taskData[field] = field === "deadline" && !req.body[field]
+          ? null
+          : req.body[field];
+      }
+    });
+    taskData.imageUrl = req.file ? `/uploads/${req.file.filename}` : req.body.imageUrl || "";
+    taskData.createdBy = req.user.id;
 
-        const task = await Task.create({
-            ...req.body,
-            imageUrl,
-            createdBy: req.user.id,
-        });
-
-        res.status(200).json({
-            success: true,
-            task,
-        });
-    } catch (error) {
-        res.status(500).json({
-            success: false,
-            message: error.message,
-        });
-    }
+    const task = await Task.create(taskData);
+    res.status(201).json({ success: true, task });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
 };
 
 exports.getTask = async (req, res) => {
@@ -41,257 +40,298 @@ exports.getTask = async (req, res) => {
       status,
       priority,
       sort,
-      page = 1,
-      limit = 10,
     } = req.query;
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 10));
 
-    let filter = {};
-
-    // Search by title
+    const filters = {};
     if (search) {
-      filter.title = {
-        $regex: search,
-        $options: "i",
-      };
+      const escapedSearch = String(search).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      filters.title = { $regex: escapedSearch, $options: "i" };
     }
+    if (category && category !== "All") filters.category = category;
+    if (status && status !== "All") filters.status = status;
+    if (priority && priority !== "All") filters.priority = priority;
 
-    // Filter by category
-    if (category && category !== "All") {
-      filter.category = category;
-    }
-
-    // Filter by status
-    if (status && status !== "All") {
-      filter.status = status;
-    }
-
-    // Filter by priority
-    if (priority && priority !== "All") {
-      filter.priority = priority;
-    }
-
-    // Sorting
-    let sortOption = { createdAt: -1 };
-
-    if (sort === "oldest") {
-      sortOption = { createdAt: 1 };
-    }
-
-    if (sort === "deadline") {
-      sortOption = { deadline: 1 };
-    }
-
+    const filter = { $and: [getTaskAccessFilter(req.user), filters] };
     const totalTasks = await Task.countDocuments(filter);
+    let tasks;
 
-    const tasks = await Task.find(filter)
-      .populate("assignedTo", "name email")
-      .populate("createdBy", "name email")
-      .sort(sortOption)
-      .skip((page - 1) * limit)
-      .limit(Number(limit));
+    if (sort === "priority") {
+      const results = await Task.aggregate([
+        { $match: filter },
+        {
+          $addFields: {
+            priorityRank: {
+              $switch: {
+                branches: [
+                  { case: { $eq: ["$priority", "High"] }, then: 3 },
+                  { case: { $eq: ["$priority", "Medium"] }, then: 2 },
+                  { case: { $eq: ["$priority", "Low"] }, then: 1 },
+                ],
+                default: 0,
+              },
+            },
+          },
+        },
+        { $sort: { priorityRank: -1, createdAt: -1 } },
+        { $skip: (page - 1) * limit },
+        { $limit: limit },
+      ]);
+      tasks = await Task.populate(results, [
+        { path: "assignedTo", select: "name email" },
+        { path: "createdBy", select: "name email" },
+        { path: "sharedWith.userId", select: "name email" },
+      ]);
+    } else {
+      const sortOption = sort === "oldest"
+        ? { createdAt: 1 }
+        : sort === "deadline"
+          ? { deadline: 1, createdAt: -1 }
+          : { createdAt: -1 };
+      tasks = await populateTaskUsers(
+        Task.find(filter)
+          .sort(sortOption)
+          .skip((page - 1) * limit)
+          .limit(limit)
+      );
+    }
+
+    tasks = tasks.map((task) => {
+      const taskData = typeof task.toObject === "function" ? task.toObject() : task;
+      return {
+        ...taskData,
+        canEdit: canEditTask(task, req.user),
+        canDelete: String(task.createdBy?._id || task.createdBy) === String(req.user.id) ||
+          req.user.role === "admin",
+      };
+    });
 
     res.status(200).json({
       success: true,
       count: tasks.length,
       totalTasks,
       totalPages: Math.ceil(totalTasks / limit),
-      currentPage: Number(page),
+      currentPage: page,
       tasks,
     });
-
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: error.message,
-    });
+    res.status(500).json({ success: false, message: error.message });
   }
 };
 
 exports.getTaskById = async (req, res) => {
   try {
-    const task = await Task.findById(req.params.id)
-      .populate("assignedTo", "name email")
-      .populate("createdBy", "name email");
-
-    if (!task) {
-      return res.status(404).json({
-        success: false,
-        message: "Task not found",
-      });
+    const task = await populateTaskUsers(Task.findById(req.params.id));
+    if (!task || !canViewTask(task, req.user)) {
+      return res.status(404).json({ success: false, message: "Task not found" });
     }
 
     res.status(200).json({
       success: true,
       task,
+      permission: canEditTask(task, req.user) ? "edit" : "view",
+      canManageSharing: String(task.createdBy?._id || task.createdBy) === String(req.user.id) ||
+        req.user.role === "admin",
     });
-
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: error.message,
-    });
+    res.status(400).json({ success: false, message: error.message });
   }
 };
 
 exports.updateTask = async (req, res) => {
   try {
     const existingTask = await Task.findById(req.params.id);
-
     if (!existingTask) {
-      return res.status(404).json({
-        success: false,
-        message: "Task not found",
-      });
+      return res.status(404).json({ success: false, message: "Task not found" });
+    }
+    if (!canEditTask(existingTask, req.user)) {
+      return res.status(403).json({ success: false, message: "You are not allowed to update this task" });
     }
 
-    if (!canManageTask(existingTask, req.user)) {
-      return res.status(403).json({
-        success: false,
-        message: "You are not allowed to update this task",
-      });
-    }
-
-    const updateData = { ...req.body };
-    
-    // Check if new file is provided during update
-    if (req.file) {
-      updateData.imageUrl = `/uploads/${req.file.filename}`;
-    }
-
-    const task = await Task.findByIdAndUpdate(
-      req.params.id,
-      updateData,
-      {
-        new: true,
-        runValidators: true,
+    const updateData = {};
+    taskFields.forEach((field) => {
+      if (Object.prototype.hasOwnProperty.call(req.body, field)) {
+        updateData[field] = field === "deadline" && !req.body[field]
+          ? null
+          : req.body[field];
       }
+    });
+    if (req.file) updateData.imageUrl = `/uploads/${req.file.filename}`;
+    if (Object.prototype.hasOwnProperty.call(updateData, "deadline")) {
+      updateData.reminderSentAt = null;
+    }
+    if (Object.prototype.hasOwnProperty.call(updateData, "status") && updateData.status !== existingTask.status) {
+      updateData.reminderSentAt = null;
+    }
+
+    const task = await Task.findByIdAndUpdate(req.params.id, updateData, {
+      new: true,
+      runValidators: true,
+    });
+
+    const statusChanged = existingTask.status !== task.status;
+    const message = statusChanged
+      ? `Task "${task.title}" status changed from ${existingTask.status} to ${task.status}.`
+      : `Task "${task.title}" was updated.`;
+    await notifyTaskUsers(
+      task,
+      message,
+      statusChanged ? `Task status changed: ${task.title}` : `Task updated: ${task.title}`,
+      { excludeUserId: req.user.id }
     );
 
-    res.status(200).json({
-      success: true,
-      task,
-    });
-
+    res.status(200).json({ success: true, task });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: error.message,
-    });
+    res.status(400).json({ success: false, message: error.message });
   }
 };
 
 exports.deleteTask = async (req, res) => {
   try {
     const task = await Task.findById(req.params.id);
-
     if (!task) {
-      return res.status(404).json({
-        success: false,
-        message: "Task not found",
-      });
+      return res.status(404).json({ success: false, message: "Task not found" });
+    }
+    if (!canEditTask(task, req.user) || String(task.createdBy) !== String(req.user.id) && req.user.role !== "admin") {
+      return res.status(403).json({ success: false, message: "Only the task creator can delete this task" });
     }
 
-    if (!canManageTask(task, req.user)) {
-      return res.status(403).json({
-        success: false,
-        message: "You are not allowed to delete this task",
-      });
-    }
-
-    await task.deleteOne();
-
-    res.status(200).json({
-      success: true,
-      message: "Task deleted successfully",
-    });
-
+    await Promise.all([
+      task.deleteOne(),
+      Comment.deleteMany({ taskId: task._id }),
+    ]);
+    res.status(200).json({ success: true, message: "Task deleted successfully" });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: error.message,
-    });
+    res.status(500).json({ success: false, message: error.message });
   }
 };
 
 exports.assignTask = async (req, res) => {
   try {
     const { userId } = req.body;
-
     const task = await Task.findById(req.params.id);
-
     if (!task) {
-      return res.status(404).json({
-        success: false,
-        message: "Task Not Found"
-      });
+      return res.status(404).json({ success: false, message: "Task not found" });
     }
-
     if (String(task.createdBy) !== String(req.user.id) && req.user.role !== "admin") {
-      return res.status(403).json({
-        success: false,
-        message: "Only the task creator can assign this task",
-      });
+      return res.status(403).json({ success: false, message: "Only the task creator can assign this task" });
     }
 
-    // Fetch assigned user to get email safely
     const assignedUser = await User.findById(userId);
     if (!assignedUser) {
-      return res.status(404).json({
-        success: false,
-        message: "User to assign not found"
-      });
+      return res.status(404).json({ success: false, message: "User to assign not found" });
     }
 
-    task.assignedTo = userId;
+    task.assignedTo = assignedUser._id;
+    task.reminderSentAt = null;
+    await task.save();
+    await notifyTaskUsers(
+      task,
+      `You have been assigned task: ${task.title}`,
+      `Task assigned: ${task.title}`,
+      { userIds: [assignedUser._id], excludeUserId: req.user.id }
+    );
+
+    res.json({ success: true, message: "Task assigned", task });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+exports.shareTask = async (req, res) => {
+  try {
+    const { userId, permission } = req.body;
+    if (!["view", "edit"].includes(permission)) {
+      return res.status(400).json({ success: false, message: "Permission must be view or edit" });
+    }
+
+    const task = await Task.findById(req.params.id);
+    if (!task) {
+      return res.status(404).json({ success: false, message: "Task not found" });
+    }
+    if (String(task.createdBy) !== String(req.user.id) && req.user.role !== "admin") {
+      return res.status(403).json({ success: false, message: "Only the task creator can manage sharing" });
+    }
+
+    const sharedUser = await User.findById(userId).select("name email");
+    if (!sharedUser) {
+      return res.status(404).json({ success: false, message: "User to share with not found" });
+    }
+    if (String(sharedUser._id) === String(task.createdBy)) {
+      return res.status(400).json({ success: false, message: "The task creator already has access" });
+    }
+
+    const existingShare = task.sharedWith.find((share) => String(share.userId) === String(sharedUser._id));
+    if (existingShare) {
+      existingShare.permission = permission;
+    } else {
+      task.sharedWith.push({ userId: sharedUser._id, permission });
+    }
     await task.save();
 
-    await Notification.create({
-      userId: userId,
-      message: `You have been assigned task: ${task.title}`
-    });
+    await notifyTaskUsers(
+      task,
+      `Task "${task.title}" was shared with you with ${permission} access.`,
+      `Task shared: ${task.title}`,
+      { userIds: [sharedUser._id], excludeUserId: req.user.id }
+    );
 
-    if (assignedUser.email) {
-      try {
-        await sendEmail(
-          assignedUser.email,
-          "Task Assigned",
-          `You have been assigned task: ${task.title}`
-        );
-      } catch (emailError) {
-        console.error("Task assignment email failed:", emailError.message);
-      }
+    const populatedTask = await populateTaskUsers(Task.findById(task._id));
+    res.status(200).json({ success: true, task: populatedTask });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+exports.removeTaskShare = async (req, res) => {
+  try {
+    const task = await Task.findById(req.params.id);
+    if (!task) {
+      return res.status(404).json({ success: false, message: "Task not found" });
+    }
+    if (String(task.createdBy) !== String(req.user.id) && req.user.role !== "admin") {
+      return res.status(403).json({ success: false, message: "Only the task creator can manage sharing" });
     }
 
-    res.json({
-      success: true,
-      message: "Task Assigned",
-      task
-    });
-
+    const wasShared = task.sharedWith.some(
+      (share) => String(share.userId) === String(req.params.userId)
+    );
+    task.sharedWith = task.sharedWith.filter(
+      (share) => String(share.userId) !== String(req.params.userId)
+    );
+    await task.save();
+    if (wasShared) {
+      await notifyTaskUsers(
+        task,
+        `Your access to task "${task.title}" was removed.`,
+        `Task access removed: ${task.title}`,
+        { userIds: [req.params.userId], excludeUserId: req.user.id }
+      );
+    }
+    res.status(200).json({ success: true, task });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: error.message
-    });
+    res.status(400).json({ success: false, message: error.message });
   }
 };
 
 exports.getNotifications = async (req, res) => {
   try {
-    const notifications = await Notification.find({
-      userId: req.user.id
-    }).sort({
-      createdAt: -1
-    });
-
-    res.json({
-      success: true,
-      notifications
-    });
+    const notifications = await Notification.find({ userId: req.user.id }).sort({ createdAt: -1 });
+    res.json({ success: true, notifications });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: error.message
-    });
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+exports.markNotificationsRead = async (req, res) => {
+  try {
+    await Notification.updateMany(
+      { userId: req.user.id, isRead: false },
+      { $set: { isRead: true } }
+    );
+    res.status(200).json({ success: true, message: "Notifications marked as read" });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
   }
 };

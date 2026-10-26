@@ -2,6 +2,17 @@ const User = require("../models/User");
 
 const bcrypt = require("bcryptjs");
 
+exports.getUsers = async (req, res) => {
+  try {
+    const users = await User.find({ _id: { $ne: req.user.id } })
+      .select("name email")
+      .sort({ name: 1 });
+    res.status(200).json({ success: true, users });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 exports.getProfile = async (req, res) => {
   try {
 
@@ -54,11 +65,12 @@ exports.updateProfile = async (req, res) => {
     user.email = email || user.email;
 
     await user.save();
+    const safeUser = await User.findById(user._id).select("-password");
 
     res.status(200).json({
       success: true,
       message: "Profile updated successfully",
-      user,
+      user: safeUser,
     });
 
   } catch (error) {

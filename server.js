@@ -13,10 +13,16 @@ const testRoutes = require("./routes/testRoutes");
 const commentRoutes = require("./routes/commentRoutes");
 const dashboardRoutes = require("./routes/dashboardRoutes");
 const userRoutes = require("./routes/userRoutes");
+const { startDeadlineReminders } = require("./utils/deadlineReminders");
 
 
 // Connect Database
-connectDB();
+connectDB()
+    .then(startDeadlineReminders)
+    .catch((error) => {
+        console.error("Unable to start database-dependent services:", error.message);
+        process.exit(1);
+    });
 
 const app = express();   
 

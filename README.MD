@@ -15,8 +15,12 @@ This is the backend API for the **Task Management System** developed using **Nod
 * Upload Profile Image
 * Change Password
 * Task Management (Create, Read, Update, Delete)
-* Dashboard Statistics
-* Task Comments
+* Task assignments with deadline reminders
+* Task sharing with view and edit permissions
+* Threaded comments with task-level access control
+* Email and in-app notifications for assignments, updates, status changes, and approaching deadlines
+* Priority sorting and overdue task highlighting
+* User-scoped dashboard statistics
 * MongoDB Atlas Database
 * REST API Architecture
 
@@ -115,7 +119,11 @@ EMAIL_USER=your_email_address
 EMAIL_PASS=your_email_app_password
 
 CLIENT_URL=https://your-frontend-url.netlify.app
+
+DEADLINE_REMINDER_HOURS=24
 ```
+
+Configure `EMAIL_USER` and `EMAIL_PASS` with credentials for a Nodemailer-supported Gmail account (use an app password). The reminder worker checks every 15 minutes and notifies the assigned user once per deadline, within the configured number of hours. Changing a deadline or assignee resets its reminder.
 
 ---
 
@@ -161,7 +169,11 @@ https://your-render-app.onrender.com/api
 | POST   | /api/tasks     |
 | PUT    | /api/tasks/:id |
 | DELETE | /api/tasks/:id |
+| PUT    | /api/tasks/assign/:id |
+| PUT    | /api/tasks/:id/shares |
+| DELETE | /api/tasks/:id/shares/:userId |
 | GET    | /api/tasks/notifications |
+| PATCH  | /api/tasks/notifications/read |
 
 ### Dashboard
 
@@ -174,7 +186,15 @@ https://your-render-app.onrender.com/api
 | Method | Endpoint              |
 | ------ | --------------------- |
 | GET    | /api/comments/:taskId |
-| POST   | /api/comments         |
+| POST   | /api/comments/:taskId |
+
+### Collaborators
+
+| Method | Endpoint       |
+| ------ | -------------- |
+| GET    | /api/users     |
+
+Task and comment reads are limited to tasks the authenticated user owns, is assigned to, or has been explicitly granted access to. View-only collaborators can read comments but need edit access to post or reply.
 
 ---
 

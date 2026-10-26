@@ -17,6 +17,13 @@ const commentSchema =
         required: true
       },
 
+      parentComment: {
+        type:
+          mongoose.Schema.Types.ObjectId,
+        ref: "Comment",
+        default: null
+      },
+
       comment: {
         type: String,
         required: true

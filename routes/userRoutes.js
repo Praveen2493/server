@@ -8,11 +8,14 @@ const upload = require("../middleware/uploadMiddleware");
 
 // Controllers
 const {
+  getUsers,
   getProfile,
   updateProfile,
   changePassword,
   uploadProfileImage,
 } = require("../controllers/userController");
+
+router.get("/", authMiddleware, getUsers);
 
 
 // ========================================
