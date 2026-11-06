@@ -29,21 +29,24 @@ const notifyTaskUsers = async (
     }
   }));
 
-  let users;
-  try {
-    users = await User.find({ _id: { $in: recipientIds } }).select("email");
-  } catch (error) {
-    console.error("Unable to load task notification recipients:", error.message);
-    return;
-  }
-  await Promise.all(users.map(async (user) => {
-    if (!user.email) return;
+  setImmediate(async () => {
+    let users;
     try {
-      await sendEmail(user.email, subject, message);
+      users = await User.find({ _id: { $in: recipientIds } }).select("email");
     } catch (error) {
-      console.error(`Unable to send task notification email for user ${user._id}:`, error.message);
+      console.error("Unable to load task notification email recipients:", error.message);
+      return;
     }
-  }));
+
+    await Promise.all(users.map(async (user) => {
+      if (!user.email) return;
+      try {
+        await sendEmail(user.email, subject, message);
+      } catch (error) {
+        console.error(`Unable to send task notification email for user ${user._id}:`, error.message);
+      }
+    }));
+  });
 };
 
 module.exports = notifyTaskUsers;
