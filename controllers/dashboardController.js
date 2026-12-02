@@ -3,7 +3,7 @@ const { getTaskAccessFilter } = require("../utils/taskAccess");
 
 exports.getDashboardStats = async (req, res) => {
   try {
-    const taskFilter = getTaskAccessFilter(req.user);
+    const taskFilter = await getTaskAccessFilter(req.user);
 
     const totalTasks = await Task.countDocuments(taskFilter);
 

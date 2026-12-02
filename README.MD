@@ -14,7 +14,9 @@ This is the backend API for the **Task Management System** developed using **Nod
 * User Profile Management
 * Upload Profile Image
 * Change Password
+* Team creation and membership management with owner, admin, and member roles
 * Task Management (Create, Read, Update, Delete)
+* Team-scoped task access and assignment to team members
 * Task assignments with deadline reminders
 * Task sharing with view and edit permissions
 * Threaded comments with task-level access control
@@ -156,17 +158,32 @@ https://your-render-app.onrender.com/api
 
 | Method | Endpoint                   |
 | ------ | -------------------------- |
+| GET    | /api/users                 |
 | GET    | /api/users/profile         |
 | PUT    | /api/users/profile         |
 | PUT    | /api/users/change-password |
 | POST   | /api/users/profile-image   |
+
+### Teams
+
+| Method | Endpoint                          | Permission |
+| ------ | --------------------------------- | ---------- |
+| GET    | /api/teams                        | Authenticated user |
+| POST   | /api/teams                        | Authenticated user |
+| GET    | /api/teams/:id                    | Team member or global admin |
+| PATCH  | /api/teams/:id                    | Team owner/admin or global admin |
+| POST   | /api/teams/:id/members            | Team owner/admin or global admin |
+| PATCH  | /api/teams/:id/members/:userId    | Team owner/admin or global admin |
+| DELETE | /api/teams/:id/members/:userId    | Team owner/admin or global admin |
+
+Team members are existing registered users added by email. A team has one owner; team admins manage membership and team details. All team members can view team tasks, while members can edit tasks they create or are assigned to. Team owners and admins can manage all team tasks.
 
 ### Tasks
 
 | Method | Endpoint       |
 | ------ | -------------- |
 | GET    | /api/tasks     |
-| POST   | /api/tasks     |
+| POST   | /api/tasks     | Creates a personal task, or a team task when `teamId` is supplied |
 | PUT    | /api/tasks/:id |
 | DELETE | /api/tasks/:id |
 | PUT    | /api/tasks/assign/:id |

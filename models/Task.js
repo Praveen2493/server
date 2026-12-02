@@ -48,6 +48,12 @@ const taskSchema = new mongoose.Schema(
       default: null
     },
 
+    teamId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Team",
+      default: null,
+    },
+
     sharedWith: [
       {
         userId: {
@@ -78,6 +84,8 @@ const taskSchema = new mongoose.Schema(
     timestamps: true,
   }
 );
+
+taskSchema.index({ teamId: 1 });
 
 module.exports =
   mongoose.model(

@@ -13,6 +13,7 @@ const testRoutes = require("./routes/testRoutes");
 const commentRoutes = require("./routes/commentRoutes");
 const dashboardRoutes = require("./routes/dashboardRoutes");
 const userRoutes = require("./routes/userRoutes");
+const teamRoutes = require("./routes/teamRoutes");
 const { startDeadlineReminders } = require("./utils/deadlineReminders");
 
 
@@ -45,6 +46,7 @@ app.use("/api/test", testRoutes);
 app.use("/api/comments", commentRoutes);
 app.use("/api/dashboard", dashboardRoutes);
 app.use("/api/users", userRoutes);
+app.use("/api/teams", teamRoutes);
 app.use("/uploads", express.static(
     path.join(__dirname, "uploads")
   )

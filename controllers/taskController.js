@@ -1,13 +1,20 @@
 const Comment = require("../models/commentModel");
 const Notification = require("../models/Notification");
 const Task = require("../models/Task");
+const Team = require("../models/Team");
 const User = require("../models/User");
-const { canEditTask, canViewTask, getTaskAccessFilter } = require("../utils/taskAccess");
+const {
+  canEditTask,
+  canManageTask,
+  canViewTask,
+  getTaskAccessFilter,
+} = require("../utils/taskAccess");
 const notifyTaskUsers = require("../utils/taskNotifications");
 
 const populateTaskUsers = (query) => query
   .populate("assignedTo", "name email")
   .populate("createdBy", "name email")
+  .populate("teamId", "name description")
   .populate("sharedWith.userId", "name email");
 
 const taskFields = ["title", "description", "category", "priority", "status", "deadline"];
@@ -24,6 +31,16 @@ exports.createTask = async (req, res) => {
     });
     taskData.imageUrl = req.file ? `/uploads/${req.file.filename}` : req.body.imageUrl || "";
     taskData.createdBy = req.user.id;
+    if (req.body.teamId) {
+      const team = await Team.findOne({
+        _id: req.body.teamId,
+        ...(req.user.role === "admin" ? {} : { "members.userId": req.user.id }),
+      }).select("_id");
+      if (!team) {
+        return res.status(403).json({ success: false, message: "You must be a team member to create a team task" });
+      }
+      taskData.teamId = team._id;
+    }
 
     const task = await Task.create(taskData);
     res.status(201).json({ success: true, task });
@@ -53,7 +70,7 @@ exports.getTask = async (req, res) => {
     if (status && status !== "All") filters.status = status;
     if (priority && priority !== "All") filters.priority = priority;
 
-    const filter = { $and: [getTaskAccessFilter(req.user), filters] };
+    const filter = { $and: [await getTaskAccessFilter(req.user), filters] };
     const totalTasks = await Task.countDocuments(filter);
     let tasks;
 
@@ -81,6 +98,7 @@ exports.getTask = async (req, res) => {
       tasks = await Task.populate(results, [
         { path: "assignedTo", select: "name email" },
         { path: "createdBy", select: "name email" },
+        { path: "teamId", select: "name description" },
         { path: "sharedWith.userId", select: "name email" },
       ]);
     } else {
@@ -97,15 +115,14 @@ exports.getTask = async (req, res) => {
       );
     }
 
-    tasks = tasks.map((task) => {
+    tasks = await Promise.all(tasks.map(async (task) => {
       const taskData = typeof task.toObject === "function" ? task.toObject() : task;
       return {
         ...taskData,
-        canEdit: canEditTask(task, req.user),
-        canDelete: String(task.createdBy?._id || task.createdBy) === String(req.user.id) ||
-          req.user.role === "admin",
+        canEdit: await canEditTask(task, req.user),
+        canDelete: await canManageTask(task, req.user),
       };
-    });
+    }));
 
     res.status(200).json({
       success: true,
@@ -123,16 +140,15 @@ exports.getTask = async (req, res) => {
 exports.getTaskById = async (req, res) => {
   try {
     const task = await populateTaskUsers(Task.findById(req.params.id));
-    if (!task || !canViewTask(task, req.user)) {
+    if (!task || !await canViewTask(task, req.user)) {
       return res.status(404).json({ success: false, message: "Task not found" });
     }
 
     res.status(200).json({
       success: true,
       task,
-      permission: canEditTask(task, req.user) ? "edit" : "view",
-      canManageSharing: String(task.createdBy?._id || task.createdBy) === String(req.user.id) ||
-        req.user.role === "admin",
+      permission: await canEditTask(task, req.user) ? "edit" : "view",
+      canManageSharing: await canManageTask(task, req.user),
     });
   } catch (error) {
     res.status(400).json({ success: false, message: error.message });
@@ -145,7 +161,7 @@ exports.updateTask = async (req, res) => {
     if (!existingTask) {
       return res.status(404).json({ success: false, message: "Task not found" });
     }
-    if (!canEditTask(existingTask, req.user)) {
+    if (!await canEditTask(existingTask, req.user)) {
       return res.status(403).json({ success: false, message: "You are not allowed to update this task" });
     }
 
@@ -193,8 +209,8 @@ exports.deleteTask = async (req, res) => {
     if (!task) {
       return res.status(404).json({ success: false, message: "Task not found" });
     }
-    if (!canEditTask(task, req.user) || String(task.createdBy) !== String(req.user.id) && req.user.role !== "admin") {
-      return res.status(403).json({ success: false, message: "Only the task creator can delete this task" });
+    if (!(await canManageTask(task, req.user))) {
+      return res.status(403).json({ success: false, message: "Only the task creator or a team admin can delete this task" });
     }
 
     await Promise.all([
@@ -214,24 +230,39 @@ exports.assignTask = async (req, res) => {
     if (!task) {
       return res.status(404).json({ success: false, message: "Task not found" });
     }
-    if (String(task.createdBy) !== String(req.user.id) && req.user.role !== "admin") {
-      return res.status(403).json({ success: false, message: "Only the task creator can assign this task" });
+    if (!(await canManageTask(task, req.user))) {
+      return res.status(403).json({ success: false, message: "Only the task creator or a team admin can assign this task" });
     }
 
-    const assignedUser = await User.findById(userId);
-    if (!assignedUser) {
-      return res.status(404).json({ success: false, message: "User to assign not found" });
+    if (userId) {
+      const assignedUser = await User.findById(userId).select("name email");
+      if (!assignedUser) {
+        return res.status(404).json({ success: false, message: "User to assign not found" });
+      }
+      if (task.teamId) {
+        const isMember = await Team.exists({
+          _id: task.teamId,
+          "members.userId": assignedUser._id,
+        });
+        if (!isMember) {
+          return res.status(400).json({ success: false, message: "Only members of this team can be assigned to its tasks" });
+        }
+      }
+      task.assignedTo = assignedUser._id;
+    } else {
+      task.assignedTo = null;
     }
 
-    task.assignedTo = assignedUser._id;
     task.reminderSentAt = null;
     await task.save();
-    await notifyTaskUsers(
-      task,
-      `You have been assigned task: ${task.title}`,
-      `Task assigned: ${task.title}`,
-      { userIds: [assignedUser._id], excludeUserId: req.user.id }
-    );
+    if (task.assignedTo) {
+      await notifyTaskUsers(
+        task,
+        `You have been assigned task: ${task.title}`,
+        `Task assigned: ${task.title}`,
+        { userIds: [task.assignedTo], excludeUserId: req.user.id }
+      );
+    }
 
     res.json({ success: true, message: "Task assigned", task });
   } catch (error) {
@@ -250,8 +281,8 @@ exports.shareTask = async (req, res) => {
     if (!task) {
       return res.status(404).json({ success: false, message: "Task not found" });
     }
-    if (String(task.createdBy) !== String(req.user.id) && req.user.role !== "admin") {
-      return res.status(403).json({ success: false, message: "Only the task creator can manage sharing" });
+    if (!(await canManageTask(task, req.user))) {
+      return res.status(403).json({ success: false, message: "Only the task creator or a team admin can manage sharing" });
     }
 
     const sharedUser = await User.findById(userId).select("name email");
@@ -290,8 +321,8 @@ exports.removeTaskShare = async (req, res) => {
     if (!task) {
       return res.status(404).json({ success: false, message: "Task not found" });
     }
-    if (String(task.createdBy) !== String(req.user.id) && req.user.role !== "admin") {
-      return res.status(403).json({ success: false, message: "Only the task creator can manage sharing" });
+    if (!(await canManageTask(task, req.user))) {
+      return res.status(403).json({ success: false, message: "Only the task creator or a team admin can manage sharing" });
     }
 
     const wasShared = task.sharedWith.some(

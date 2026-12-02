@@ -8,13 +8,13 @@ exports.addComment =
 
     try {
       const task = await Task.findById(req.params.taskId);
-      if (!task || !canViewTask(task, req.user)) {
+      if (!task || !await canViewTask(task, req.user)) {
         return res.status(404).json({
           success: false,
           message: "Task not found",
         });
       }
-      if (!canEditTask(task, req.user)) {
+      if (!await canEditTask(task, req.user)) {
         return res.status(403).json({
           success: false,
           message: "You need edit access to comment on this task",
@@ -91,7 +91,7 @@ async (req, res) => {
 
   try {
     const task = await Task.findById(req.params.taskId);
-    if (!task || !canViewTask(task, req.user)) {
+    if (!task || !await canViewTask(task, req.user)) {
       return res.status(404).json({
         success: false,
         message: "Task not found",
